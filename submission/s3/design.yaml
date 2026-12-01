@@ -1,0 +1,92 @@
+# Section 3 · machine-readable half of your design. The checker recomputes every number here.
+# Your DESIGN file (submission/s3/DESIGN.md) explains WHY.
+app:
+  name: "VietReceipt-AI: Real-time Retail Receipt OCR & e-Tax Extraction for 5,000 Shops"
+  one_line: "Mobile POS & accounting service for 5,000 retail stores in Vietnam (100x from 50-store pilot) that extracts line items and validates VAT info from receipt photos in under 600 ms."
+
+load:
+  peak_rps: 120.0
+  peak_to_avg: 4.0
+  slo_p95_ms: 600
+  assumption_why: "Scaling 100x from a 50-shop pilot (1.2 peak RPS) to 5,000 shops averaging ~518 receipts/shop/day gives 2,592,000 receipts/day (30 RPS daily mean); lunch (11:30-13:30) and evening closing (17:30-20:30) rush hours drive a 4x peak-to-average ratio = 120 RPS, with p95 <= 600 ms required so cashiers confirm checkout without waiting."
+
+tiers:
+  - name: "api-gateway"
+    kind: "Deployment"
+    bound: "io"
+    load_share: 1.0
+    per_replica_rps: 80.0
+    target_util: 0.75
+    replicas_peak: 2
+    replicas_min: 2
+    latency_s: 0.045
+    in_flight: 5.4
+    cold_start_s: 3.0
+    scale_signal: "concurrency"
+    gpu: {type: none, per_replica: 0, sharing: none}
+
+  - name: "preprocess-deskew"
+    kind: "Deployment"
+    bound: "cpu"
+    load_share: 1.0
+    per_replica_rps: 35.0
+    target_util: 0.70
+    replicas_peak: 5
+    replicas_min: 2
+    latency_s: 0.035
+    in_flight: 4.2
+    cold_start_s: 5.0
+    scale_signal: "queue_depth"
+    gpu: {type: none, per_replica: 0, sharing: none}
+
+  - name: "vision-extractor-gpu"
+    kind: "InferenceService"
+    bound: "gpu"
+    load_share: 1.0
+    per_replica_rps: 60.0
+    target_util: 0.70
+    replicas_peak: 3
+    replicas_min: 1
+    latency_s: 0.080
+    in_flight: 9.6
+    cold_start_s: 15.0
+    scale_signal: "queue_depth"
+    gpu: {type: "Tesla-T4", per_replica: 1, sharing: "dedicated"}
+
+  - name: "llm-fallback-verifier"
+    kind: "InferenceService"
+    bound: "gpu"
+    load_share: 0.05
+    per_replica_rps: 5.0
+    target_util: 0.75
+    replicas_peak: 2
+    replicas_min: 1
+    latency_s: 0.350
+    in_flight: 2.1
+    cold_start_s: 35.0
+    scale_signal: "concurrency"
+    gpu: {type: "Tesla-T4", per_replica: 1, sharing: "dedicated"}
+
+evidence:
+  from_s1: {X_gpu_img_s: 21648.95571, T_cold_s: 0.217844}
+  from_s2: {queue_policy_p95_wait_s: 2, cpu_policy_p95_wait_s: 196}
+
+cost:
+  gpu_hour_usd: 0.526
+  gpu_hours_per_day_min: 48
+  gpu_hours_per_day_peak: 76
+  usd_per_1k_requests: 0.021
+
+failure_modes:
+  - what: "Blurred/crumpled thermal receipts spike low-confidence (<0.85) rate from 5% to 35%, overloading llm-fallback-verifier (6 RPS -> 42 RPS) and exhausting PagedAttention KV cache."
+    detect: "Prometheus metric `vietreceipt_ocr_low_conf_ratio > 0.12` for 2m or `vllm:gpu_cache_usage_perc > 0.85`."
+    respond: "Circuit-breaker raises LLM fallback threshold to confidence <0.65 for interactive requests, marks 0.65-0.85 receipts `needs_async_review` in background Redis stream, and borrows 1 T4 GPU from `ml-training-cq` via Kueue."
+  - what: "End-of-month VAT tax-filing surge pushes arrival rate 3x above design peak (360 RPS) faster than the 15s GPU pod cold start (`lambda * T_cold = 5,400` buffered jobs)."
+    detect: "Redis stream lag `redis_stream_pending_entries{stream='receipt_vision_jobs'} > 200` or KEDA estimated queue wait > 250 ms."
+    respond: "API Gateway switches non-POS batch uploads (`source=accounting_bulk`) to HTTP 202 async webhook mode, preserving real-time GPU lane strictly for interactive POS checkout requests (`SLO <= 600 ms`)."
+  - what: "High-resolution 12 MP camera uploads (HEIC/PNG) bypass mobile client compression, causing `preprocess-deskew` memory spikes and PCIe/Redis payload bloat."
+    detect: "`ingress_payload_bytes_p95 > 1.5MB` or `container_memory_working_set_bytes` on `preprocess-deskew` > 80% limit."
+    respond: "Gateway rejects payloads > 4 MB with HTTP 413, enforces fast libjpeg-turbo downscale-on-decode (1/4 DCT scale), and keeps downstream inter-tier tensors strictly in `uint8` format (16x smaller than float32 per S1)."
+  - what: "Silent FP16 numerical overflow (`NaN` logits) on extreme high-contrast inverted receipts after a model weight rollout."
+    detect: "`vision_extractor_nan_output_total > 0` or class-distribution KL divergence alert vs 7-day rolling baseline."
+    respond: "Inference worker automatically retries the affected batch under FP32 (`autocast(enabled=False)`),quarantines offending image hashes for debugging, and Argo Rollouts halts/rolls back canary traffic."

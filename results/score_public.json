@@ -31,36 +31,40 @@
     "max": 0,
     "got": 0
   },
-  "s2.predictions + matrix": {
-    "max": 9,
-    "got": 0
+  "s2.predictions saved before measuring": {
+    "max": 3,
+    "got": 3
+  },
+  "s2.matrix: 12/12 cells ran": {
+    "max": 6,
+    "got": 6
   },
   "s2.demo_spawn runs under spawn": {
     "max": 3,
-    "got": 0
+    "got": 3
   },
   "s2.shard: every parcel exactly once": {
     "max": 4,
-    "got": 0
+    "got": 4
   },
-  "s2.shard: imbalance 3.58× (≤ 1.25)": {
+  "s2.shard: imbalance 1.02× (≤ 1.25)": {
     "max": 3,
-    "got": 0
+    "got": 3
   },
-  "s2.queue policy implemented": {
+  "s2.queue policy cost vs reference on public seeds (×0.99, ×1.05, ×0.76, ×1.08, ×0.78, ×0.93; ≤ ×1.25 = full)": {
     "max": 8,
-    "got": 0
+    "got": 8
   },
-  "s2.w1 scaling curve measured": {
+  "s2.w1 scaling curve measured (efficiency shape checked by TA)": {
     "max": 3,
-    "got": 0
+    "got": 3
   },
-  "s3.consistency checks 0/1": {
+  "s3.consistency checks 26/26": {
     "max": 12,
-    "got": 0
+    "got": 12
   },
   "total": [
-    25,
+    67,
     67
   ]
 }

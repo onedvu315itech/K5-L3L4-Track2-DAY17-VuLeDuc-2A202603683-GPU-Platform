@@ -1,0 +1,49 @@
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: vision-extractor-queue-scaler
+  namespace: vietreceipt-prod
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: vision-extractor-gpu
+  pollingInterval: 5
+  cooldownPeriod: 30
+  minReplicaCount: 1
+  maxReplicaCount: 3
+  advanced:
+    horizontalPodAutoscalerConfig:
+      behavior:
+        scaleUp:
+          stabilizationWindowSeconds: 0
+          policies:
+            - type: Pods
+              value: 2
+              periodSeconds: 15
+        scaleDown:
+          # Hold warm GPU replicas for 45s (3x pod cold start of 15s) to avoid thrashing on short dips
+          stabilizationWindowSeconds: 45
+          policies:
+            - type: Pods
+              value: 1
+              periodSeconds: 30
+  triggers:
+    - type: redis-streams
+      metadata:
+        addressFromEnv: REDIS_ADDR
+        stream: receipt_vision_jobs
+        consumerGroup: vision-gpu-workers
+        # 1 replica sustains X=60 RPS at rho=0.70 -> 42 RPS; 42 tasks * 0.5s buffer = ~21 pending jobs per replica
+        pendingEntriesCount: "25"
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: vision-extractor-pdb
+  namespace: vietreceipt-prod
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app: vision-extractor-gpu
